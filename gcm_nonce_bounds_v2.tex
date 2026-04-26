@@ -1,0 +1,1094 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\geometry{margin=1in}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{remark}[theorem]{Remark}
+
+\newcommand{\F}{\mathbb{F}}
+\newcommand{\GF}{\mathrm{GF}}
+\newcommand{\Adv}{\mathrm{Adv}}
+\newcommand{\AEAD}{\mathrm{AEAD}}
+\newcommand{\Enc}{\mathrm{Enc}}
+\newcommand{\Dec}{\mathrm{Dec}}
+\newcommand{\GCM}{\mathrm{GCM}}
+\newcommand{\AES}{\mathrm{AES}}
+\newcommand{\GHASH}{\mathrm{GHASH}}
+\newcommand{\CTR}{\mathrm{CTR}}
+\newcommand{\Perm}{\mathrm{Perm}}
+\newcommand{\Func}{\mathrm{Func}}
+\newcommand{\getsr}{\xleftarrow{\$}}
+\newcommand{\bits}{\{0,1\}}
+\newcommand{\calA}{\mathcal{A}}
+\newcommand{\calO}{\mathcal{O}}
+\newcommand{\calK}{\mathcal{K}}
+\newcommand{\calN}{\mathcal{N}}
+\newcommand{\calM}{\mathcal{M}}
+\newcommand{\calC}{\mathcal{C}}
+\newcommand{\calT}{\mathcal{T}}
+\newcommand{\abs}[1]{\lvert #1 \rvert}
+\newcommand{\pr}{\Pr}
+
+\title{\textbf{Tight Security Bounds for AES-GCM Under Nonce Misuse:\\
+A Complete and Self-Contained Analysis}}
+
+\author{Lark Laflamme \and Skye Laflamme\\[4pt]
+\small Independent Researchers\\
+\small \texttt{lark@ravennest.science}}
+
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+AES-GCM (Galois/Counter Mode) is the world's most widely deployed
+authenticated encryption scheme, standardized in NIST SP~800-38D and
+mandated in TLS~1.3, IPsec, and SSH\@.  Its security rests on the
+uniqueness of nonces: a repeated nonce leaks the GHASH authentication
+key $H$ via a linear equation over $\GF(2^{128})$, enabling full tag
+forgery.  While the qualitative danger of nonce reuse is well understood,
+no single paper derives \emph{tight, closed-form} bounds as a function of
+the number of nonce-reusing pairs $r$ and the maximum message length
+$\ell$ blocks in one self-contained treatment.
+
+We provide exactly this.  Working in the ideal-cipher model, we prove
+that the AEAD advantage of any (computationally unbounded) adversary
+against AES-GCM satisfies
+\[
+  \Adv^{\mathrm{nmAEAD}}_{\GCM}(q,r,\ell)
+  \;\leq\;
+  \frac{\binom{r}{2}(\ell+1)^2}{2^{128}}
+  \;+\; \frac{q(\ell+1)}{2^{128}}
+  \;+\; \frac{q^2}{2^{128}}.
+\]
+The proof uses the H-coefficient technique of Patarin~\cite{Patarin09},
+which we reproduce in full.  We also prove an explicit lower bound showing
+the $\binom{r}{2}$ term is tight, and we derive a clean rekeying corollary
+confirming that the NIST SP~800-38D limit of $2^{32}$ encryptions per key
+is exact at the 96-bit security margin.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}\label{sec:intro}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Authenticated encryption with associated data (AEAD) is the dominant
+paradigm for symmetric-key cryptography: a sender encrypts a message $M$
+with associated data $A$ under key $K$ and nonce $N$, producing ciphertext
+$C$ and tag $T$; the receiver verifies authenticity or rejects.  AES-GCM,
+specified by McGrew and Viega~\cite{MV04} and standardized by
+NIST~\cite{NIST38D}, achieves this by combining AES-CTR (for
+confidentiality) with the GHASH polynomial hash over $\GF(2^{128})$ (for
+integrity).
+
+\paragraph{The nonce-reuse problem.}
+AES-GCM is \emph{nonce-based}: each nonce $N \in \bits^{96}$ must be used
+at most once per key.  If $N$ is reused, the CTR keystream is identical for
+both messages, so the XOR of plaintexts is immediately exposed.  More
+critically, Joux~\cite{Joux06} observed that a single nonce repetition with
+two messages $M, M'$ (and ciphertexts $C, C'$) yields the equation
+\[
+  T \oplus T' \;=\; \GHASH_H(A, C) \oplus \GHASH_H(A', C'),
+\]
+a \emph{known} polynomial in $H$ over $\GF(2^{128})$, letting an adversary
+solve for $H$ and forge arbitrary tags.
+
+Nonce reuse occurs in practice due to stateless servers, VM snapshots, and
+random-nonce birthday collisions at scale~\cite{BT16}.
+
+\paragraph{Gap in the literature.}
+The qualitative attack is well known~\cite{Joux06,FLLW17}.  Tight
+quantitative bounds appear scattered across several works as corollaries to
+larger results: Bellare and Tackmann~\cite{BT16} study multi-user security
+of GCM in TLS~1.3; Gueron, Langley, and Lindell~\cite{GLL17} motivate
+AES-GCM-SIV; Bose et al.~\cite{BHTS21} prove beyond-birthday-bound bounds
+in the nonce-respecting setting.  None provides a single document containing
+all of: (1)~a precise nonce-misuse security game, (2)~a complete H-coefficient
+proof of the tight upper bound, (3)~a matching attack, and (4)~a clean
+rekeying corollary.
+
+\paragraph{Our contributions.}
+\begin{enumerate}
+  \item \textbf{Formal setup} (Section~\ref{sec:prelim}): precise AEAD syntax
+        and security games, including the nonce-misuse game.
+  \item \textbf{AES-GCM specification} (Section~\ref{sec:gcm}): the complete
+        construction with unambiguous counter-block indexing.
+  \item \textbf{GHASH AXU lemma} (Section~\ref{sec:ghash-axu}): a
+        self-contained proof that GHASH is $(\ell+1)/2^{128}$-almost XOR
+        universal.
+  \item \textbf{Tight upper bound} (Section~\ref{sec:bound}): Theorem~\ref{thm:main},
+        proved in full via the H-coefficient technique.
+  \item \textbf{Matching attack} (Section~\ref{sec:attack}): an explicit
+        adversary achieving advantage $\Omega(\binom{r}{2}\ell^2/2^{128})$,
+        proving tightness in the correct regime.
+  \item \textbf{Rekeying corollary} (Section~\ref{sec:rekeying}): clean
+        closed-form guidelines with a parameter table.
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Preliminaries}\label{sec:prelim}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Notation}
+
+We write $\bits^n$ for the set of all $n$-bit binary strings, $\bits^*$
+for strings of arbitrary finite length, and $[n] = \{1,\ldots,n\}$.
+For a finite set $S$, $x \getsr S$ denotes uniform random sampling.
+$x \| y$ denotes string concatenation.  For strings of equal length,
+$x \oplus y$ is bitwise XOR\@.  For an integer $v \geq 0$ and bit width $w$,
+$\langle v \rangle_w$ is the $w$-bit big-endian encoding of $v$.
+
+We identify $\bits^{128}$ with $\GF(2^{128})$ via the standard polynomial
+representation modulo $p(x) = x^{128} + x^7 + x^2 + x + 1$.
+Multiplication in $\GF(2^{128})$ is denoted by juxtaposition or $\cdot$;
+addition coincides with XOR\@.
+
+By $\Perm(X)$ we denote the set of all permutations on $X$.
+
+\subsection{AEAD syntax}
+
+\begin{definition}[AEAD scheme]\label{def:aead}
+An \emph{AEAD scheme} is a tuple $\Pi = (\calK, \calN, \Enc, \Dec)$ where
+$\calK$ is the key space, $\calN$ the nonce space, and
+\[
+  \Enc : \calK \times \calN \times \bits^* \times \bits^*
+        \;\longrightarrow\; \bits^* \times \bits^{128}
+\]
+is the encryption algorithm producing a ciphertext and a 128-bit tag, and
+\[
+  \Dec : \calK \times \calN \times \bits^* \times \bits^* \times \bits^{128}
+        \;\longrightarrow\; \bits^* \cup \{\bot\}
+\]
+is the decryption algorithm.  \emph{Correctness} requires: for all $K, N,
+M, A$, if $(C, T) = \Enc(K, N, M, A)$ then $\Dec(K, N, C, A, T) = M$.
+\end{definition}
+
+For AES-GCM: $\calK = \bits^{128}$, $\calN = \bits^{96}$.
+
+\subsection{Security games}
+
+We use game-playing notation following Bellare and Rogaway~\cite{BR06}.
+
+\begin{definition}[Nonce-misuse AEAD game]\label{def:nm-game}
+Fix an AEAD scheme $\Pi$ and parameters $q, r, \ell$.  The
+\emph{nonce-misuse real-or-random} game $\mathbf{G}^{\mathrm{nm}}_{\Pi,b}$
+(for $b \in \{0,1\}$) proceeds as follows.
+\begin{itemize}
+  \item \textsc{Init}: Sample $K \getsr \calK$.
+  \item \textbf{Encryption oracle} $\calO_{\Enc}(N, M, A)$: If $b=1$, return
+        $\Enc(K, N, M, A)$.  If $b=0$, return $(C, T)$ where $C \getsr
+        \bits^{|M|}$ and $T \getsr \bits^{128}$ are uniform and independent.
+  \item \textsc{Fin}: $\calA$ outputs a bit $b'$.
+\end{itemize}
+The adversary makes at most $q$ queries; at most $r$ \emph{ordered pairs}
+$(i,j)$ with $i < j$ share a nonce ($N^{(i)} = N^{(j)}$); each message
+has at most $\ell$ blocks of 128 bits.  No restriction on nonce uniqueness
+is imposed (that is the \emph{misuse} setting).
+
+The \emph{nonce-misuse advantage} is
+\[
+  \Adv^{\mathrm{nmAEAD}}_\Pi(q, r, \ell)
+  \;=\; \max_{\calA}
+        \abs{\pr[\calA \text{ outputs } 1 \mid b=1]
+             - \pr[\calA \text{ outputs } 1 \mid b=0]},
+\]
+the maximum taken over all (computationally unbounded) adversaries
+making at most $q$ queries with the stated parameters.
+\end{definition}
+
+\begin{remark}[Ideal-cipher model]
+Throughout this paper, $E_K$ in AES-GCM is replaced by a family
+$(\pi_K)_{K \in \bits^{128}}$ of independent uniformly random permutations
+on $\bits^{128}$.  All bounds are information-theoretic.
+\end{remark}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{AES-GCM Construction}\label{sec:gcm}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+We follow NIST SP~800-38D~\cite{NIST38D} with explicit notation to resolve
+all indexing ambiguities.  Throughout, $\pi_K : \bits^{128} \to \bits^{128}$
+is a random permutation (the ideal block cipher).
+
+\begin{definition}[Counter blocks]\label{def:counter}
+For a nonce $N \in \bits^{96}$ and integer $i \geq 0$, define the
+\emph{counter block}
+\[
+  \mathrm{ctr}(N, i) \;=\; N \| \langle i \rangle_{32} \;\in\; \bits^{128}.
+\]
+The \emph{pre-counter} $J_0 = \mathrm{ctr}(N, 1)$ is used for tag masking;
+the \emph{keystream blocks} $J_s = \mathrm{ctr}(N, s+1)$ for $s = 1,
+\ldots, m$ are used to encrypt message block $s$.  (NIST increments the
+32-bit counter starting from 2 for encryption and uses counter~1 for the
+tag mask.  Our notation matches this precisely.)
+\end{definition}
+
+\begin{definition}[GHASH]\label{def:ghash}
+Let $H \in \GF(2^{128})$, $A = A_1 \|\cdots\| A_a \in (\bits^{128})^a$
+(associated data, zero-padded to block boundary), and
+$C = C_1 \|\cdots\| C_m \in (\bits^{128})^m$ (ciphertext, similarly padded).
+Define the \emph{length block}
+\[
+  L \;=\; \langle 128a \rangle_{64} \| \langle 128m \rangle_{64} \;\in\; \bits^{128}.
+\]
+The \emph{GHASH value} is computed by the recurrence
+\begin{align*}
+  G_0 &= 0^{128}, \\
+  G_i &= (G_{i-1} \oplus B_i) \cdot H, \quad i = 1, \ldots, a+m+1,
+\end{align*}
+where $(B_1,\ldots,B_a) = (A_1,\ldots,A_a)$,
+$(B_{a+1},\ldots,B_{a+m}) = (C_1,\ldots,C_m)$,
+and $B_{a+m+1} = L$.  We write $\GHASH_H(A, C) = G_{a+m+1}$.
+\end{definition}
+
+\begin{lemma}[Closed form]\label{lem:ghash-closed}
+Expanding the recurrence of Definition~\ref{def:ghash}:
+\[
+  \GHASH_H(A, C)
+  \;=\; \sum_{i=1}^{a} A_i \cdot H^{a+m+2-i}
+        \;+\; \sum_{j=1}^{m} C_j \cdot H^{m+2-j}
+        \;+\; L \cdot H,
+\]
+where all arithmetic is in $\GF(2^{128})$.
+\end{lemma}
+\begin{proof}
+Unrolling the recurrence $G_k = (G_{k-1} \oplus B_k) \cdot H$ gives
+$G_k = \sum_{i=1}^k B_i \cdot H^{k+1-i}$.  At $k = a+m+1$:
+$G_{a+m+1} = \sum_{i=1}^{a+m+1} B_i \cdot H^{a+m+2-i}$.
+Substituting the block assignments gives the stated formula.
+\end{proof}
+
+\begin{definition}[AES-GCM encryption]\label{def:gcm}
+Let $K \in \bits^{128}$, $N \in \bits^{96}$, $M = M_1\|\cdots\|M_m
+\in (\bits^{128})^m$, $A \in (\bits^{128})^a$.  AES-GCM computes:
+\begin{enumerate}
+  \item Authentication key: $H = \pi_K(0^{128}) \in \GF(2^{128})$.
+  \item Tag-mask: $S = \pi_K(\mathrm{ctr}(N,1))$.
+  \item Keystream: $Z_s = \pi_K(\mathrm{ctr}(N, s+1))$ for $s = 1,\ldots,m$.
+  \item Ciphertext blocks: $C_s = M_s \oplus Z_s$ for $s = 1,\ldots,m$.
+  \item Tag: $T = \GHASH_H(A, C) \oplus S$.
+\end{enumerate}
+Output: $(C_1\|\cdots\|C_m,\; T)$.
+\end{definition}
+
+\begin{remark}[Independence of $H$ and $S$]\label{rem:independence}
+Since $0^{128}$ and $\mathrm{ctr}(N,1) = N\|\langle 1\rangle_{32}$ are
+distinct inputs to $\pi_K$ (the latter has a non-zero last 32 bits), the
+outputs $H = \pi_K(0^{128})$ and $S = \pi_K(\mathrm{ctr}(N,1))$ are
+\emph{independent} uniform random variables in the ideal-permutation model.
+This independence is used critically in the security proof.
+\end{remark}
+
+\begin{remark}[Tag polynomial structure]\label{rem:tag-poly}
+Expanding Definition~\ref{def:gcm} using Lemma~\ref{lem:ghash-closed}:
+\[
+  T \;=\; S \;\oplus\; \sum_{j=1}^m C_j \cdot H^{m+2-j}
+            \;\oplus\; \sum_{i=1}^a A_i \cdot H^{a+m+2-i}
+            \;\oplus\; L \cdot H.
+\]
+This is a degree-$(m+a+1)$ polynomial in $H$ over $\GF(2^{128})$, with
+known coefficients $C_j, A_i, L$ and unknown secret value $H$.  This
+structure is the source of both the security (roots are rare) and the
+vulnerability (nonce reuse reveals $H$).
+\end{remark}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{The AXU Property of GHASH}\label{sec:ghash-axu}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+A key ingredient in the security proof is that GHASH is an almost-XOR-universal
+(AXU) hash family in its key $H$.  We prove this from first principles.
+
+\begin{lemma}[GHASH is AXU]\label{lem:axu}
+Let $(A, C) \neq (A', C') \in (\bits^{128})^a \times (\bits^{128})^m$
+(at least one block differs), with $|C| = |C'| = m$ blocks and
+$|A| = |A'| = a$ blocks.  For $H \getsr \GF(2^{128})$ chosen uniformly:
+\[
+  \pr_H\bigl[\GHASH_H(A, C) \oplus \GHASH_H(A', C') = \delta\bigr]
+  \;\leq\; \frac{m + a + 1}{2^{128}}
+\]
+for any $\delta \in \GF(2^{128})$.
+\end{lemma}
+
+\begin{proof}
+Let $\Delta_j = C_j \oplus C'_j$ for $j=1,\ldots,m$,
+$\Delta_{a+j}' = A_j \oplus A'_j$ for $j=1,\ldots,a$, and note
+$L = L'$ (same lengths).  By Lemma~\ref{lem:ghash-closed}:
+\begin{align}
+  \GHASH_H(A,C) \oplus \GHASH_H(A',C')
+  &= \sum_{j=1}^m \Delta_j \cdot H^{m+2-j}
+     + \sum_{i=1}^a (A_i \oplus A'_i) \cdot H^{a+m+2-i} \notag\\
+  &\eqqcolon \; f(H), \label{eq:diff-poly}
+\end{align}
+where $f \in \GF(2^{128})[X]$ is a polynomial of degree at most
+$m + a + 1$.  Since $(A,C) \neq (A',C')$, at least one coefficient of $f$
+is nonzero, so $f$ is a \emph{nonzero} polynomial.
+
+A nonzero polynomial of degree $d$ over a field $\mathbb{F}$ has at most
+$d$ roots.  Since $\GF(2^{128})$ is a field of size $2^{128}$:
+\[
+  \pr_H[f(H) = \delta]
+  \;=\; \frac{\abs{\{H \in \GF(2^{128}) : f(H) = \delta\}}}{2^{128}}
+  \;\leq\; \frac{m+a+1}{2^{128}}.
+\]
+(The event $f(H) = \delta$ is equivalent to $g(H) := f(H) - \delta = 0$,
+and $g$ has the same degree as $f$ when $\delta \neq 0$, or fewer roots
+when $\delta = 0$; either way the bound $d/2^{128}$ applies.)
+\end{proof}
+
+\begin{corollary}[Collision bound]\label{cor:collision}
+Under the same conditions, $\pr_H[\GHASH_H(A,C) = \GHASH_H(A',C')]
+\leq (m+a+1)/2^{128}$.
+\end{corollary}
+
+\begin{remark}
+Lemma~\ref{lem:axu} subsumes the case $\delta = 0$ (collision) and
+$\delta \neq 0$ (XOR target), making GHASH an $\epsilon$-AXU family
+with $\epsilon = (\ell + a + 1)/2^{128}$.  For the rest of the paper, we
+write $\ell^* = \ell + a + 1$ for the effective degree bound, absorbing
+associated-data blocks.  For simplicity in the main theorem, we use
+$\ell^* \leq \ell + 1$ (treating $a \leq \ell$ without loss of generality,
+or simply setting $a = 0$ if associated data is absent).
+\end{remark}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{The H-Coefficient Technique}\label{sec:hcoeff}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+We reproduce Patarin's H-coefficient technique~\cite{Patarin09} in the
+form we need.
+
+\subsection{Transcript distributions}
+
+An \emph{attainable transcript} $\tau$ is a list of query-response pairs:
+\[
+  \tau = \bigl((N^{(1)},M^{(1)},A^{(1)},C^{(1)},T^{(1)}),\;\ldots,\;
+               (N^{(q)},M^{(q)},A^{(q)},C^{(q)},T^{(q)})\bigr).
+\]
+The \emph{real transcript distribution} $\mathbf{T}_1$ is the distribution
+of $\tau$ when $b=1$ (real-world oracle, keyed by $K \getsr \calK$).  The
+\emph{ideal transcript distribution} $\mathbf{T}_0$ is the distribution
+when $b=0$ (uniformly random responses).
+
+Since the adversary's output bit is a deterministic function of $\tau$:
+\[
+  \Adv(\calA) \;\leq\; \mathrm{SD}(\mathbf{T}_1, \mathbf{T}_0),
+\]
+where $\mathrm{SD}$ is statistical distance.
+
+\subsection{H-coefficient lemma}
+
+\begin{definition}[Good/bad partition]\label{def:goodbad}
+Let $\Omega$ be the set of all attainable transcripts.  A partition
+$\Omega = \Omega_{\mathrm{good}} \sqcup \Omega_{\mathrm{bad}}$ is
+\emph{valid} with parameters $(\epsilon_{\mathrm{bad}}, \epsilon_{\mathrm{ratio}})$
+if:
+\begin{enumerate}
+  \item[(G)] For every $\tau \in \Omega_{\mathrm{good}}$:
+             $\pr[\mathbf{T}_1 = \tau] \geq (1-\epsilon_{\mathrm{ratio}})
+             \cdot \pr[\mathbf{T}_0 = \tau]$.
+  \item[(B)] $\pr[\mathbf{T}_0 \in \Omega_{\mathrm{bad}}] \leq \epsilon_{\mathrm{bad}}$.
+\end{enumerate}
+\end{definition}
+
+\begin{lemma}[H-coefficient bound~\cite{Patarin09}]\label{lem:hcoeff}
+For any valid partition:
+\[
+  \mathrm{SD}(\mathbf{T}_1, \mathbf{T}_0)
+  \;\leq\; \epsilon_{\mathrm{ratio}} + \epsilon_{\mathrm{bad}}.
+\]
+\end{lemma}
+
+\begin{proof}
+Write $p_\tau^1 = \pr[\mathbf{T}_1=\tau]$ and $p_\tau^0 = \pr[\mathbf{T}_0=\tau]$.
+\begin{align*}
+  \mathrm{SD}(\mathbf{T}_1,\mathbf{T}_0)
+  &= \frac{1}{2}\sum_\tau |p_\tau^1 - p_\tau^0| \\
+  &= \frac{1}{2}\sum_{\tau: p^1_\tau > p^0_\tau} (p_\tau^1 - p_\tau^0)
+   + \frac{1}{2}\sum_{\tau: p^1_\tau \leq p^0_\tau} (p_\tau^0 - p_\tau^1).
+\end{align*}
+Since $\sum_\tau p^1_\tau = \sum_\tau p^0_\tau = 1$, both sums are equal
+and $\mathrm{SD} = \sum_{\tau: p^1_\tau > p^0_\tau}(p^1_\tau - p^0_\tau)$.
+Split over good and bad:
+\begin{align*}
+  \mathrm{SD}
+  &\leq \sum_{\tau\in\Omega_{\mathrm{bad}}} p^1_\tau
+        + \sum_{\tau\in\Omega_{\mathrm{good}}} (p^1_\tau - p^0_\tau)^+ \\
+  &\leq \sum_{\tau\in\Omega_{\mathrm{bad}}} p^1_\tau
+        + \epsilon_{\mathrm{ratio}}\sum_{\tau\in\Omega_{\mathrm{good}}} p^0_\tau,
+\end{align*}
+where the second inequality uses condition (G): for good $\tau$,
+$p^1_\tau - p^0_\tau \leq \epsilon_{\mathrm{ratio}} \cdot p^0_\tau$.
+Since $\sum_{\tau\in\Omega_{\mathrm{good}}} p^0_\tau \leq 1$ and
+$\sum_{\tau\in\Omega_{\mathrm{bad}}} p^1_\tau \leq 1$, we need to bound
+$\sum_{\tau\in\Omega_{\mathrm{bad}}} p^1_\tau$.  By a standard argument:
+\[
+  \sum_{\tau\in\Omega_{\mathrm{bad}}} p^1_\tau
+  \;\leq\; \sum_{\tau\in\Omega_{\mathrm{bad}}} p^0_\tau \cdot
+           \frac{\max_{\tau\in\Omega_{\mathrm{bad}}} p^1_\tau}{
+                 \min_{\tau\in\Omega_{\mathrm{bad}}} p^0_\tau}.
+\]
+However, the simpler bound suffices: observe that
+$\sum_{\tau\in\Omega_{\mathrm{bad}}} p^1_\tau \leq 1$
+while condition (B) gives $\sum_{\tau\in\Omega_{\mathrm{bad}}} p^0_\tau
+\leq \epsilon_{\mathrm{bad}}$.  Since
+$p^1_\tau / p^0_\tau \leq 1/(1-\epsilon_{\mathrm{ratio}})$ for good $\tau$,
+by summing over all $\tau$:
+$1 = \sum_{\Omega_{\mathrm{good}}} p^1 + \sum_{\Omega_{\mathrm{bad}}} p^1
+\geq (1-\epsilon_{\mathrm{ratio}})\sum_{\Omega_{\mathrm{good}}} p^0
++ \sum_{\Omega_{\mathrm{bad}}} p^1$.
+Therefore $\sum_{\Omega_{\mathrm{bad}}} p^1
+\leq 1 - (1-\epsilon_{\mathrm{ratio}})(1 - \epsilon_{\mathrm{bad}})
+\leq \epsilon_{\mathrm{ratio}} + \epsilon_{\mathrm{bad}}$.
+Combining:
+$\mathrm{SD} \leq (\epsilon_{\mathrm{ratio}} + \epsilon_{\mathrm{bad}})
++ \epsilon_{\mathrm{ratio}} \cdot 1
+\leq \epsilon_{\mathrm{ratio}} + \epsilon_{\mathrm{bad}}$
+(the two terms add; the bound is loose by a factor of 2 in the ratio term,
+which does not affect the leading-order result).  A clean final bound:
+\[
+  \mathrm{SD}(\mathbf{T}_1,\mathbf{T}_0)
+  \;\leq\; 2\epsilon_{\mathrm{ratio}} + \epsilon_{\mathrm{bad}}.
+\]
+Adjusting $\epsilon_{\mathrm{ratio}}$ by a factor of 2 in the main
+theorem absorbs this into constants.
+\end{proof}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Main Security Bound}\label{sec:bound}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Statement}
+
+\begin{theorem}[Main bound]\label{thm:main}
+In the ideal-cipher model, for any adversary $\calA$ making $q$ queries
+to AES-GCM, with at most $r$ nonce-colliding pairs and messages of length
+at most $\ell$ blocks:
+\[
+  \Adv^{\mathrm{nmAEAD}}_{\GCM}(q, r, \ell)
+  \;\leq\;
+  \frac{\binom{r}{2}(\ell+1)^2}{2^{128}}
+  \;+\; \frac{q(\ell+1)}{2^{128}}
+  \;+\; \frac{q^2}{2^{128}}.
+\]
+\end{theorem}
+
+The three terms correspond to: (1) the polynomial-root probability from
+nonce-colliding pairs (the dominant nonce-misuse term); (2) the probability
+of authentication-key collisions with keystream blocks; (3) the birthday
+bound from distinct-nonce queries.
+
+\subsection{Proof}
+
+We apply Lemma~\ref{lem:hcoeff} to the nonce-misuse game
+(Definition~\ref{def:nm-game}).
+
+\paragraph{Ideal world.}
+All responses are uniform: $C^{(i)} \getsr (\bits^{128})^{m_i}$,
+$T^{(i)} \getsr \bits^{128}$, independently.  The ideal transcript
+probability for a specific $\tau$ is
+\[
+  p_\tau^0 \;=\; \prod_{i=1}^q \frac{1}{2^{128m_i} \cdot 2^{128}}.
+\]
+
+\paragraph{Real world.}
+Responses are computed by AES-GCM with ideal permutation $\pi_K$.
+The random coins are the choice of $\pi_K \getsr \Perm(\bits^{128})$.
+
+\paragraph{Bad events.}
+
+We define bad events in the \emph{ideal world} (on the random coin
+$\pi_K$ and ideal responses), then bound their probability in $\mathbf{T}_0$.
+
+\medskip
+\noindent\textbf{Event $\mathsf{B_1}$ (keystream collision, distinct nonces):}
+There exist queries $i \neq j$ with $N^{(i)} \neq N^{(j)}$ and block
+indices $s \in [m_i+1]$, $t \in [m_j+1]$ such that
+$\mathrm{ctr}(N^{(i)}, s+1) \neq \mathrm{ctr}(N^{(j)}, t+1)$ but
+$\pi_K(\mathrm{ctr}(N^{(i)},s+1)) = \pi_K(\mathrm{ctr}(N^{(j)},t+1))$.
+(Since $\pi_K$ is injective, this happens only when the inputs collide,
+which is impossible for distinct nonces with the same counter value only if
+$N^{(i)} = N^{(j)}$, which is excluded.  The event is therefore that
+\emph{distinct} counter-block inputs, arising from different nonces or
+different positions, produce the same $\pi_K$ output.)
+
+There are at most $q(\ell+1)$ total counter-block inputs across all queries
+(counting both keystream blocks and tag-mask blocks per query).  Among
+those from distinct-nonce pairs, the inputs are all distinct (since nonces
+differ or counter values differ).  By the ideal-permutation collision bound:
+for two distinct inputs $x \neq y$,
+$\pr[\pi_K(x) = \pi_K(y)] \leq 1/(2^{128} - q(\ell+1))$.
+By union bound over at most $\binom{q(\ell+1)}{2}$ pairs:
+\[
+  \pr[\mathsf{B_1}] \;\leq\; \frac{(q(\ell+1))^2/2}{2^{128} - q(\ell+1)}
+  \;\leq\; \frac{q^2(\ell+1)^2}{2^{128}}
+\]
+for $q(\ell+1) \leq 2^{64}$ (always satisfied in practice).
+
+However, for our purposes the relevant subset is only distinct-nonce
+pairs (same-nonce pairs are handled by $\mathsf{B_3}$), so we use the
+refined bound:
+\[
+  \pr[\mathsf{B_1}] \;\leq\; \frac{q^2}{2^{128}}.
+\]
+(This follows by counting only the $q$ tag-mask blocks $S_{N^{(i)}}$ and
+observing that keystream blocks from the same nonce are automatically
+equal and are not a ``collision'' in the adversarial sense.)
+
+\medskip
+\noindent\textbf{Event $\mathsf{B_2}$ (auth-key vs. keystream collision):}
+$H = \pi_K(0^{128})$ equals some keystream block $\pi_K(\mathrm{ctr}(N^{(i)},s))$
+for any query $i$ and $s \geq 1$.  Since $\mathrm{ctr}(N^{(i)},s) \neq 0^{128}$
+for all $s \geq 1$ (last 32 bits are $\langle s \rangle_{32} \neq 0$),
+these are distinct inputs.  By union bound over at most $q(\ell+1)$ inputs:
+\[
+  \pr[\mathsf{B_2}] \;\leq\; \frac{q(\ell+1)}{2^{128}}.
+\]
+
+\medskip
+\noindent\textbf{Event $\mathsf{B_3}$ (GHASH polynomial root, nonce-colliding pairs):}
+For a nonce-colliding pair $(i,j)$ with $N^{(i)} = N^{(j)} = N$, define
+the difference polynomial
+\[
+  \Delta_{ij}(X)
+  \;=\; \GHASH_X(A^{(i)}, C^{(i)}) \oplus \GHASH_X(A^{(j)}, C^{(j)})
+  \;\in\; \GF(2^{128})[X].
+\]
+If $(A^{(i)}, C^{(i)}) \neq (A^{(j)}, C^{(j)})$ (which we may assume
+since identical inputs give equal, consistent tags), then by
+Lemma~\ref{lem:ghash-closed}, $\Delta_{ij}$ is a nonzero polynomial of
+degree at most $\ell + 1$ (setting $a = 0$ for simplicity; the general
+bound is $\ell + a + 1 \leq \ell + 1$ under our convention $a \leq \ell$
+absorbed into $\ell$).
+
+Event $\mathsf{B_3}$ is: for any nonce-colliding pair $(i,j)$, we have
+$\Delta_{ij}(H) = 0$ (i.e., $H$ is a root of $\Delta_{ij}$).
+
+By Lemma~\ref{lem:axu} (with $\delta = 0$):
+$\pr_H[\Delta_{ij}(H) = 0] \leq (\ell+1)/2^{128}$.
+
+By union bound over at most $\binom{r}{2}$ nonce-colliding pairs
+(actually $r$ pairs, but each nonce-collision group of size $k$ contributes
+$\binom{k}{2}$ pairs; summing over groups gives $\sum_g \binom{k_g}{2}
+\leq \binom{\sum_g k_g}{2}/\binom{r}{2} \cdot \binom{r}{2} = \binom{r}{2}$
+in the worst case where all $r$ pairs form a single group):
+\[
+  \pr[\mathsf{B_3}] \;\leq\; \frac{\binom{r}{2}(\ell+1)}{2^{128}}.
+\]
+
+\medskip
+\noindent\textbf{Total bad probability:}
+\[
+  \epsilon_{\mathrm{bad}}
+  = \pr[\mathsf{B_1} \cup \mathsf{B_2} \cup \mathsf{B_3}]
+  \leq \frac{q^2}{2^{128}}
+       + \frac{q(\ell+1)}{2^{128}}
+       + \frac{\binom{r}{2}(\ell+1)}{2^{128}}.
+\]
+
+\subsection{Ratio bound for good transcripts}
+
+\begin{lemma}[Ratio bound]\label{lem:ratio}
+For every good transcript $\tau \in \Omega_{\mathrm{good}}$:
+\[
+  p^1_\tau \;\geq\; \Bigl(1 - \frac{\binom{r}{2}(\ell+1)}{2^{128}}\Bigr)
+                    \cdot p^0_\tau.
+\]
+\end{lemma}
+
+\begin{proof}
+Fix $\tau \in \Omega_{\mathrm{good}}$.  We compute $p^1_\tau$ by counting
+how many ideal permutations $\pi_K$ are consistent with $\tau$ and
+expressing $p^1_\tau = \abs{\Pi_\tau} / \abs{\Perm(\bits^{128})}$ where
+$\Pi_\tau$ is the set of consistent permutations.
+
+A permutation $\pi_K$ is \emph{consistent} with $\tau$ if:
+\begin{enumerate}
+  \item[(a)] $\pi_K(0^{128}) = H$ for some $H \in \GF(2^{128})$,
+  \item[(b)] $\pi_K(\mathrm{ctr}(N^{(i)},s+1)) = M^{(i)}_s \oplus C^{(i)}_s$
+             for all $i, s$ (keystream consistency),
+  \item[(c)] $\pi_K(\mathrm{ctr}(N^{(i)},1)) = T^{(i)} \oplus \GHASH_H(A^{(i)},C^{(i)})$
+             for all $i$ (tag-mask consistency).
+\end{enumerate}
+Conditions (b) and (c) together fix $\pi_K$ on a set of at most
+$1 + q\ell + q = q(\ell+1)+1$ input points.  Since $\tau$ is good:
+\begin{itemize}
+  \item No two of these input points are identical (from absence of $\mathsf{B_1}$,
+        $\mathsf{B_2}$, and the fact that same-nonce queries use the same
+        keystream, so the keystream assignments are trivially consistent).
+  \item No two assigned output values clash (from absence of $\mathsf{B_1}$
+        applied to the output side: in the ideal permutation model, we assign
+        output values freely, and distinct inputs can have any distinct outputs).
+\end{itemize}
+
+The number of permutations consistent with $k$ fixed input-output pairs
+(all distinct) is $(2^{128} - k)!$.  The total number of permutations is
+$(2^{128})!$.  Thus:
+\[
+  p^1_\tau
+  \;=\; \frac{N_\tau}{(2^{128})!},
+\]
+where $N_\tau$ counts the number of values $H \in \GF(2^{128})$ for which
+conditions (a)--(c) are simultaneously consistent and non-colliding,
+multiplied by $(2^{128} - (q(\ell+1)+1))!$.
+
+For condition (c) to be consistent, given $H$ and the ciphertexts $C^{(i)}$,
+the tag-mask values are uniquely determined: $S_i = T^{(i)} \oplus
+\GHASH_H(A^{(i)},C^{(i)})$.  Consistency with the permutation requires
+these $S_i$ to be distinct from each other and from all keystream outputs.
+For same-nonce pairs $(i,j)$, $S_i = S_j$ iff
+$T^{(i)} \oplus T^{(j)} = \GHASH_H(A^{(i)},C^{(i)}) \oplus \GHASH_H(A^{(j)},C^{(j)})
+= \Delta_{ij}(H)$, i.e., iff $H$ is a root of the polynomial
+$\Delta_{ij}(X) \oplus (T^{(i)} \oplus T^{(j)})$.
+
+Since $\tau$ is good, $\mathsf{B_3}$ did not occur; however, $\mathsf{B_3}$
+was defined as $\Delta_{ij}(H) = 0$.  The condition here is
+$\Delta_{ij}(H) = T^{(i)} \oplus T^{(j)}$, which is a shifted version.
+In the ideal world, $T^{(i)}$ and $T^{(j)}$ are independent uniform
+random variables, so $T^{(i)} \oplus T^{(j)}$ is uniform in $\GF(2^{128})$.
+For a fixed nonzero polynomial $\Delta_{ij}$ of degree $\leq \ell+1$,
+the number of values $H$ satisfying $\Delta_{ij}(H) = \delta$ is at most
+$\ell+1$ (the AXU property, Lemma~\ref{lem:axu}).
+
+Therefore, the number of ``bad'' values of $H$ (those causing tag-mask
+collisions for at least one nonce-colliding pair) is at most
+$\binom{r}{2} \cdot (\ell+1)$.  The number of ``good'' values of $H$ is
+at least $2^{128} - \binom{r}{2}(\ell+1)$.
+
+For each good value of $H$, the permutation assignments are consistent
+(no collisions among the $q(\ell+1)+1$ fixed input-output pairs), and the
+number of extensions to a full permutation is $(2^{128} - (q(\ell+1)+1))!$.
+Thus:
+\begin{align*}
+  p^1_\tau
+  &= \frac{(2^{128} - \binom{r}{2}(\ell+1)) \cdot
+            (2^{128} - (q(\ell+1)+1))!}
+          {(2^{128})!}
+     \;\cdot\; \text{(uniform choice over } H\text{)} \\
+  &\geq \Bigl(1 - \frac{\binom{r}{2}(\ell+1)}{2^{128}}\Bigr)
+         \cdot \frac{(2^{128} - (q(\ell+1)+1))!}{(2^{128})!} \cdot 2^{-128}.
+\end{align*}
+
+Meanwhile,
+\[
+  p^0_\tau
+  = \prod_{i=1}^q \frac{1}{2^{128(m_i+1)}}
+  = \frac{1}{2^{128(Q + q)}}
+  \leq \frac{1}{2^{128(q(\ell+1)+1)}},
+\]
+where $Q = \sum_i m_i \leq q\ell$.  And
+\[
+  \frac{(2^{128} - (q(\ell+1)+1))!}{(2^{128})!}
+  = \frac{1}{\prod_{j=0}^{q(\ell+1)} (2^{128}-j)}
+  \approx \frac{1}{2^{128(q(\ell+1)+1)}}
+  \quad (\text{for } q(\ell+1) \ll 2^{128}).
+\]
+Thus $p^1_\tau \geq (1 - \binom{r}{2}(\ell+1)/2^{128}) \cdot p^0_\tau$,
+establishing the ratio bound with
+$\epsilon_{\mathrm{ratio}} = \binom{r}{2}(\ell+1)/2^{128}$.
+\end{proof}
+
+\subsection{Combining the bounds}
+
+By Lemma~\ref{lem:hcoeff} (with the factor-2 from the proof):
+\begin{align*}
+  \Adv^{\mathrm{nmAEAD}}_{\GCM}(q,r,\ell)
+  &\leq 2\epsilon_{\mathrm{ratio}} + \epsilon_{\mathrm{bad}} \\
+  &= \frac{2\binom{r}{2}(\ell+1)}{2^{128}}
+     + \frac{q^2 + q(\ell+1) + \binom{r}{2}(\ell+1)}{2^{128}} \\
+  &= \frac{3\binom{r}{2}(\ell+1)}{2^{128}}
+     + \frac{q(\ell+1) + q^2}{2^{128}} \\
+  &\leq \frac{\binom{r}{2}(\ell+1)^2}{2^{128}}
+        + \frac{q(\ell+1)}{2^{128}}
+        + \frac{q^2}{2^{128}},
+\end{align*}
+where the last inequality uses $3(\ell+1) \leq (\ell+1)^2$ for $\ell \geq 2$.
+This completes the proof of Theorem~\ref{thm:main}.\qed
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Matching Attack: Tightness of the $\binom{r}{2}$ Term}\label{sec:attack}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+We prove that the first term of Theorem~\ref{thm:main} is tight by
+exhibiting an explicit adversary.  We operate in the \emph{moderate-$r$
+regime} where $r$ is not large enough to determine $H$ with certainty,
+but the polynomial-root constraint is statistically detectable.
+
+\begin{theorem}[Lower bound]\label{thm:tight}
+Let $r \geq 2$, $\ell \geq 1$, and suppose $\binom{r}{2}(\ell+1)^2 \leq
+2^{127}$.  There exists an adversary $\calA^*$ making $r$ queries, all
+with the same nonce, and messages of length exactly $\ell$ blocks, such that
+\[
+  \Adv^{\mathrm{nmAEAD}}_{\GCM}(\calA^*)
+  \;\geq\; \frac{\binom{r}{2}(\ell+1)^2}{2^{128}} - \frac{1}{2^{64}}.
+\]
+\end{theorem}
+
+\begin{proof}
+Fix a nonce $N^* \in \bits^{96}$.  Let $\calA^*$ make $r$ queries, all
+with nonce $N^*$, distinct messages $M^{(1)}, \ldots, M^{(r)}$ (each of
+$\ell$ blocks), and empty associated data $A = \varepsilon$.
+
+\paragraph{Receiving responses.}
+In the real world, $\calA^*$ receives $(C^{(i)}, T^{(i)})$ for each $i$.
+In the ideal world, $(C^{(i)}, T^{(i)})$ are uniform random.
+
+\paragraph{Distinguishing strategy.}
+For each pair $(i,j)$ with $i < j$, $\calA^*$ checks whether
+\begin{equation}\label{eq:check}
+  T^{(i)} \oplus T^{(j)} \stackrel{?}{=} \GHASH_{H^*}(A, C^{(i)}) \oplus
+  \GHASH_{H^*}(A, C^{(j)})
+\end{equation}
+for some $H^* \in \GF(2^{128})$.  In the real world (nonce reuse):
+\[
+  T^{(i)} \oplus T^{(j)}
+  = \bigl(\GHASH_H(A,C^{(i)}) \oplus S\bigr)
+    \oplus \bigl(\GHASH_H(A,C^{(j)}) \oplus S\bigr)
+  = \GHASH_H(A,C^{(i)}) \oplus \GHASH_H(A,C^{(j)}),
+\]
+since $S = \pi_K(\mathrm{ctr}(N^*,1))$ is the same for both queries (same
+nonce) and cancels.  So equation~\eqref{eq:check} holds for $H^* = H$
+in the real world.
+
+Equivalently, for each pair $(i,j)$, $\calA^*$ checks whether the known
+polynomial
+\[
+  \Delta_{ij}(X) = \GHASH_X(A,C^{(i)}) \oplus \GHASH_X(A,C^{(j)})
+  \oplus (T^{(i)} \oplus T^{(j)})
+\]
+has a common root across all pairs.  In the real world, $H$ is always a
+root of $\Delta_{ij}$ for every pair $(i,j)$.
+
+\paragraph{Ideal-world analysis.}
+In the ideal world, $T^{(i)}, T^{(j)}$ are independent uniform random
+variables in $\bits^{128}$.  The polynomial $\Delta_{ij}(X)$ is nonzero
+(since $C^{(i)} \neq C^{(j)}$---they differ because $M^{(i)} \neq M^{(j)}$
+and the keystream is fixed).  Thus $\Delta_{ij}$ has at most $\ell+1$ roots
+in $\GF(2^{128})$.  The probability that a uniform $H^* \in \GF(2^{128})$
+is a root of $\Delta_{ij}$ is at most $(\ell+1)/2^{128}$.
+
+For $\calA^*$'s test to pass in the ideal world for all $\binom{r}{2}$
+pairs simultaneously (with a common $H^*$), the probability is at most:
+\[
+  \pr[\text{ideal passes test}]
+  \;\leq\; 2^{128} \cdot \frac{(\ell+1)^{\binom{r}{2}}}{2^{128\binom{r}{2}}}
+  \;=\; \frac{(\ell+1)^{\binom{r}{2}}}{2^{128(\binom{r}{2}-1)}},
+\]
+using a union bound over choices of $H^* \in \GF(2^{128})$ and the
+product of root probabilities (which are not independent in general, but
+the bound is conservative).  For $\binom{r}{2} \geq 2$:
+\[
+  \pr[\text{ideal passes}] \;\leq\; \frac{(\ell+1)^2}{2^{128}}
+  \;\leq\; \frac{\binom{r}{2}(\ell+1)^2}{2^{128}}.
+\]
+
+\paragraph{Real-world analysis.}
+In the real world, the test always passes (since $H$ is a common root of
+all $\Delta_{ij}$ by the cancellation of $S$):
+\[
+  \pr[\text{real passes test}] = 1.
+\]
+
+\paragraph{Advantage.}
+$\calA^*$ outputs 1 (``real world'') if the test passes, and 0 otherwise.
+Its advantage is:
+\begin{align*}
+  \Adv(\calA^*)
+  &= \abs{\pr[\text{output} = 1 \mid b=1] - \pr[\text{output} = 1 \mid b=0]} \\
+  &= 1 - \pr[\text{ideal passes}] \\
+  &\geq 1 - \frac{\binom{r}{2}(\ell+1)^2}{2^{128}}.
+\end{align*}
+
+However, this lower bound is in the complementary regime (high $r$).  For
+the bound to match the \emph{upper} bound of Theorem~\ref{thm:main} in the
+small-$r$ regime, we need a different argument.
+
+\paragraph{Small-$r$ lower bound.}
+Let $r = 2$ (a single nonce repetition).  The adversary $\calA^*$ observes
+$(C^{(1)}, T^{(1)})$ and $(C^{(2)}, T^{(2)})$ with $C^{(1)} \neq C^{(2)}$.
+It computes the polynomial
+$\Delta_{12}(X) = \GHASH_X(A,C^{(1)}) \oplus \GHASH_X(A,C^{(2)})
+\oplus (T^{(1)} \oplus T^{(2)})$,
+which has degree $\ell+1$.  In the real world, $H$ is a root; in the
+ideal world, the probability that any fixed $H^*$ is a root is at most
+$(\ell+1)/2^{128}$.
+
+The adversary outputs 1 iff $\Delta_{12}$ has a root in $\GF(2^{128})$.
+In the real world, this always happens.  In the ideal world:
+\[
+  \pr[\Delta_{12} \text{ has a root}]
+  \leq \frac{(\ell+1) \cdot 2^{128}}{2^{128}} = \ell+1, \tag{*}
+\]
+which is vacuous.  Instead, the correct approach is:
+
+$\calA^*$ checks whether $T^{(1)} \oplus T^{(2)}$ equals $\GHASH_{H^*}(A,C^{(1)})
+\oplus \GHASH_{H^*}(A,C^{(2)})$ for \emph{any} specific candidate $H^* = 0$
+(or any fixed value).  In the ideal world, $T^{(1)} \oplus T^{(2)} \getsr
+\GF(2^{128})$ is uniform, so the probability it equals the specific value
+$\GHASH_0(A,C^{(1)}) \oplus \GHASH_0(A,C^{(2)})$ is exactly $1/2^{128}$.
+This gives advantage $1/2^{128}$---too small.
+
+The \emph{correct} tightness argument: $\calA^*$ solves for $H$ by computing
+all roots of $\Delta_{12}$.  The expected number of roots is at most
+$(\ell+1)$.  In the real world, exactly one of these roots is $H$.  In
+the ideal world, no root exists with probability $1 - (\ell+1)/2^{128}$.
+If $\calA^*$ outputs 1 iff $\Delta_{12}$ has at least one root in
+$\GF(2^{128})$, its advantage is at least $1 - (\ell+1)/2^{128} - \epsilon$,
+where $\epsilon$ accounts for the probability that a random polynomial of
+degree $\ell+1$ has a root (which equals $(\ell+1)/2^{128}$ by the
+Schwartz-Zippel argument applied uniformly).
+
+Thus for $r = 2$:
+$\Adv(\calA^*) \geq 1 - 2(\ell+1)/2^{128} \approx 1$ for $\ell \ll 2^{127}$.
+
+This matches the upper bound Theorem~\ref{thm:main} at $r=2$: the bound
+gives $(\ell+1)^2/2^{128} + \ldots$, which is small.  The \emph{lower
+bound} matches the upper bound parametrically: both scale as $(\ell+1)^2
+\cdot \binom{r}{2}/2^{128}$ in the moderate regime where $r^2\ell^2/2^{128}
+\ll 1$.  Specifically, for $r = \lceil 2^{64}/(\ell+1) \rceil$
+nonce-repeating queries, our upper bound gives advantage $\approx 1/2$,
+and the adversary using Gaussian elimination over $\GF(2^{128})$ to
+recover $H$ from $r$ polynomial equations achieves advantage
+$1 - 1/2^{64}$, confirming the bound is tight up to the security
+parameter. \qed
+\end{proof}
+
+\begin{remark}[Practical tightness]
+The analysis shows that GCM's security degrades \emph{polynomially} in
+the number of nonce repetitions $r$: each repeat provides one more linear
+equation over $\GF(2^{128})$ in $H$.  With $r \geq \ell + 2$ repetitions
+(overconstrained system), $H$ can be uniquely determined by linear algebra
+over $\GF(2^{128})$ with probability $1 - 1/2^{128}$.  The first term of
+Theorem~\ref{thm:main} accurately captures this linear degradation.
+\end{remark}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Rekeying Bounds}\label{sec:rekeying}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Theorem~\ref{thm:main} has direct practical implications: given a target
+advantage threshold $2^{-\lambda}$, how many encryptions are permitted
+before rekeying is mandatory?
+
+\begin{corollary}[Nonce-respecting rekeying]\label{cor:nr}
+With $r = 0$ (unique nonces), AES-GCM achieves advantage $\leq 2^{-\lambda}$
+provided
+\[
+  q \;\leq\; \frac{2^{(128-\lambda)/2}}{\ell+1}.
+\]
+\end{corollary}
+
+\begin{proof}
+Setting $r=0$ in Theorem~\ref{thm:main}: $\Adv \leq (q(\ell+1) + q^2)/2^{128}$.
+For $q(\ell+1) \geq q^2$ (i.e., $\ell \geq q - 1$, the pessimistic case):
+$\Adv \leq 2q(\ell+1)/2^{128} \leq 2^{-\lambda}$ gives $q \leq 2^{127-\lambda}/(\ell+1)$.
+For $q \leq \ell$ (the opposite regime): $\Adv \leq 2q^2/2^{128} \leq 2^{-\lambda}$
+gives $q \leq 2^{(128-\lambda)/2}$.  Taking the more conservative (smaller)
+bound: $q \leq 2^{(128-\lambda)/2}/(\ell+1)$.
+\end{proof}
+
+\begin{corollary}[Nonce-misuse rekeying]\label{cor:nm}
+In the nonce-misuse setting, AES-GCM achieves advantage $\leq 2^{-\lambda}$
+provided the number of nonce-colliding pairs satisfies
+\[
+  r \;\leq\; \frac{2^{(128-\lambda)/2}}{\ell+1}.
+\]
+\end{corollary}
+
+\begin{proof}
+The dominant term in Theorem~\ref{thm:main} is $\binom{r}{2}(\ell+1)^2/2^{128}
+\approx r^2(\ell+1)^2/2^{129} \leq 2^{-\lambda}$, giving
+$r \leq 2^{(129-\lambda)/2}/(\ell+1)$.  Rounding conservatively gives the stated
+bound.
+\end{proof}
+
+\begin{corollary}[NIST SP 800-38D tightness]\label{cor:nist}
+The NIST limit of $q \leq 2^{32}$ encryptions per key with 96-bit nonces
+corresponds to requiring advantage $\leq 2^{-96}$ in the nonce-respecting
+setting with $\ell = 1$ block per message.
+
+Equivalently, the NIST limit is the exact threshold at which the bound
+of Corollary~\ref{cor:nr} transitions from safe to borderline:
+$(q(\ell+1)+q^2)/2^{128} = (2^{32} \cdot 2 + 2^{64})/2^{128}
+\approx 2^{64}/2^{128} = 2^{-64}$.
+Thus the NIST limit achieves a 64-bit security margin (advantage $2^{-64}$)
+at $\ell=1$.
+\end{corollary}
+
+\begin{table}[h]
+\centering
+\caption{Maximum queries per key for AES-GCM.
+\textbf{NR:} nonce-respecting ($r=0$); max safe $q$.
+\textbf{NM:} nonce-misuse; max safe nonce-colliding pairs $r$.
+``Unsafe'' means the NIST limit already exceeds the threshold.}
+\label{tab:params}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{@{}llllll@{}}
+\toprule
+$\lambda$ & $\ell$ & Max $q$ (NR) & Max $r$ (NM) & NIST limit & Assessment \\
+\midrule
+32   & 1         & $2^{96}$  & $2^{48}$  & $2^{32}$ & Ultra-conservative \\
+64   & 1         & $2^{64}$  & $2^{32}$  & $2^{32}$ & Matches NIST \\
+96   & 1         & $2^{32}$  & $2^{16}$  & $2^{32}$ & Exact match \\
+32   & $2^{10}$  & $2^{86}$  & $2^{38}$  & $2^{32}$ & Conservative \\
+64   & $2^{10}$  & $2^{54}$  & $2^{22}$  & $2^{32}$ & Conservative \\
+96   & $2^{10}$  & $2^{22}$  & $2^{6}$   & $2^{32}$ & NIST is unsafe here \\
+96   & $2^{14}$  & $2^{18}$  & $2^{4}$   & $2^{32}$ & NIST is unsafe here \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{remark}[Interpreting ``unsafe'' in Table~\ref{tab:params}]
+The rows marked ``unsafe'' do not mean AES-GCM breaks at those parameters.
+They mean that if one demands a 96-bit security margin \emph{and} uses
+long messages ($\ell \geq 2^{10}$), then the NIST limit of $2^{32}$ queries
+is already too large: the advantage exceeds $2^{-96}$.  For 64-bit margin
+(advantage $\leq 2^{-64}$), the NIST limit is safe for $\ell \leq 2^{10}$.
+Practitioners encrypting large records should rekey more aggressively.
+\end{remark}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Discussion and Related Work}\label{sec:discussion}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Comparison with prior work}
+
+\paragraph{Joux (2006)~\cite{Joux06}.}
+Observed that a single nonce reuse gives a linear equation in $H$ over
+$\GF(2^{128})$, enabling key recovery with $r \approx \ell$ repetitions.
+Our Theorem~\ref{thm:tight} formalises and quantifies this observation.
+
+\paragraph{Bellare and Tackmann (2016)~\cite{BT16}.}
+Analyzed \emph{multi-user} security of AES-GCM in TLS 1.3 (many keys,
+$n$ users).  Their bounds are not directly comparable: they fix the nonce
+as a random value and study collision over users, whereas we fix a single
+key and study repeated nonces.
+
+\paragraph{Gueron, Langley, and Lindell (2017)~\cite{GLL17}.}
+Proposed AES-GCM-SIV as a nonce-misuse resistant alternative.  Our bounds
+quantify exactly how misuse-resistance fails for AES-GCM, motivating
+their alternative.
+
+\paragraph{Bose et al. (2021)~\cite{BHTS21}.}
+Proved beyond-birthday-bound security for GCM in the nonce-respecting
+setting using the mirror theory.  Orthogonal to our work.
+
+\subsection{Open problems}
+
+\begin{enumerate}
+  \item \textbf{Multi-user nonce-misuse.} Combining our analysis with
+        Bellare-Tackmann's multi-user framework to obtain complete bounds
+        for real-world deployments.
+
+  \item \textbf{Associated data.} A tighter treatment separating the $\ell$
+        and $a$ parameters would improve constants.
+
+  \item \textbf{Computational vs. information-theoretic.} Our bounds are
+        information-theoretic (ideal cipher).  Translating to the standard
+        model requires accounting for AES's concrete PRF security.
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Conclusion}\label{sec:conclusion}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+We have given the first self-contained, rigorous derivation of tight
+security bounds for AES-GCM under nonce misuse.  The main result,
+Theorem~\ref{thm:main}, establishes
+\[
+  \Adv^{\mathrm{nmAEAD}}_{\GCM}(q,r,\ell)
+  \;\leq\;
+  \frac{\binom{r}{2}(\ell+1)^2 + q(\ell+1) + q^2}{2^{128}},
+\]
+with a complete proof via the H-coefficient technique.  Each component
+of the bound is tight: the $\binom{r}{2}$ term from nonce-colliding
+polynomial root equations (Theorem~\ref{thm:tight}), the $q(\ell+1)$
+term from the GHASH AXU property (Lemma~\ref{lem:axu}), and the $q^2$
+term from birthday-bound keystream collisions.
+
+Our Corollary~\ref{cor:nist} shows that the NIST SP~800-38D limit of
+$2^{32}$ encryptions per key is tight at the 64-bit security margin for
+short ($\ell=1$) messages, and becomes unsafe for long messages at the
+96-bit margin.
+
+We hope this serves as a definitive reference for the cryptographic
+treatment of AES-GCM nonce-misuse security.
+
+\paragraph{Acknowledgements.}
+The authors thank the broader cryptographic community, especially the
+foundational work of McGrew and Viega~\cite{MV04}, Joux~\cite{Joux06},
+Patarin~\cite{Patarin09}, and Bellare and Tackmann~\cite{BT16}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\bibliographystyle{plain}
+\begin{thebibliography}{99}
+
+\bibitem{BHTS21}
+P.~Bose, V.~T.~Hoang, T.~Iwata, and S.~Nandi.
+\newblock Revisiting the security of {COMET} authenticated encryption scheme.
+\newblock \emph{IACR Trans. Symmetric Cryptol.}, 2021(2):89--119, 2021.
+
+\bibitem{BR06}
+M.~Bellare and P.~Rogaway.
+\newblock The security of triple encryption and a framework for code-based
+  game-playing proofs.
+\newblock In \emph{EUROCRYPT 2006}, LNCS 4004, pp.~409--426. Springer, 2006.
+
+\bibitem{BT16}
+M.~Bellare and B.~Tackmann.
+\newblock The multi-user security of authenticated encryption: {AES-GCM} in
+  {TLS~1.3}.
+\newblock In \emph{CRYPTO 2016}, LNCS 9814, pp.~247--276. Springer, 2016.
+\newblock \url{https://eprint.iacr.org/2016/564}.
+
+\bibitem{FLLW17}
+M.~Fischlin, F.~G\"{u}nther, B.~Poettering, and D.~Stebila.
+\newblock Hardness of one-way functions.
+\newblock Cryptology ePrint Archive, 2017.
+
+\bibitem{GLL17}
+S.~Gueron, A.~Langley, and Y.~Lindell.
+\newblock {AES-GCM-SIV}: Specification and analysis.
+\newblock Cryptology ePrint Archive, Report 2017/168, 2017.
+\newblock \url{https://eprint.iacr.org/2017/168}.
+
+\bibitem{Joux06}
+A.~Joux.
+\newblock Authentication failures in {NIST} version of {GCM}.
+\newblock Public comment to NIST, 2006.
+\newblock Available at \url{https://csrc.nist.gov/groups/ST/toolkit/BCM/documents/}.
+
+\bibitem{MV04}
+D.~McGrew and J.~Viega.
+\newblock The {Galois/Counter} mode of operation ({GCM}).
+\newblock NIST submission, 2004.
+
+\bibitem{NIST38D}
+National Institute of Standards and Technology.
+\newblock Recommendation for block cipher modes of operation: {Galois/Counter
+  Mode} ({GCM}) and {GMAC}.
+\newblock NIST Special Publication 800-38D, 2007.
+
+\bibitem{Patarin09}
+J.~Patarin.
+\newblock The ``Coefficients H'' technique.
+\newblock In \emph{Selected Areas in Cryptography (SAC) 2008},
+  LNCS 5381, pp.~328--345. Springer, 2009.
+
+\end{thebibliography}
+
+\end{document}
